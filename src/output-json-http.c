@@ -76,6 +76,8 @@ typedef struct JsonHttpLogThread_ {
 #define LOG_HTTP_ARRAY 4 /* require array handling */
 #define LOG_HTTP_REQ_HEADERS 8
 #define LOG_HTTP_RES_HEADERS 16
+#define LOG_HTTP_REQ_BODY 32
+#define LOG_HTTP_RES_BODY 64
 
 typedef enum {
     HTTP_FIELD_ACCEPT = 0,
@@ -307,64 +309,6 @@ static void EveHttpLogJSONExtended(SCJsonBuilder *js, htp_tx_t *tx)
     SCJbSetUint(js, "length", htp_tx_response_message_len(tx));
 }
 
-static void EveHttpLogJSONHeaders(
-        SCJsonBuilder *js, uint32_t direction, htp_tx_t *tx, LogHttpFileCtx *http_ctx)
-{
-    const htp_headers_t *headers = direction & LOG_HTTP_REQ_HEADERS ? htp_tx_request_headers(tx)
-                                                                    : htp_tx_response_headers(tx);
-    char name[MAX_SIZE_HEADER_NAME] = {0};
-    char value[MAX_SIZE_HEADER_VALUE] = {0};
-    size_t n = htp_headers_size(headers);
-    SCJsonBuilderMark mark = { 0, 0, 0 };
-    SCJbGetMark(js, &mark);
-    bool array_empty = true;
-    SCJbOpenArray(js, direction & LOG_HTTP_REQ_HEADERS ? "request_headers" : "response_headers");
-    for (size_t i = 0; i < n; i++) {
-        const htp_header_t *h = htp_headers_get_index(headers, i);
-        if ((http_ctx->flags & direction) == 0 && http_ctx->fields != 0) {
-            bool tolog = false;
-            for (HttpField f = HTTP_FIELD_ACCEPT; f < HTTP_FIELD_SIZE; f++) {
-                if ((http_ctx->fields & (1ULL << f)) != 0) {
-                    /* prevent logging a field twice if extended logging is
-                     enabled */
-                    if (((http_ctx->flags & LOG_HTTP_EXTENDED) == 0) ||
-                            ((http_ctx->flags & LOG_HTTP_EXTENDED) !=
-                                    (http_fields[f].flags & LOG_HTTP_EXTENDED))) {
-                        if (bstr_cmp_c_nocase(htp_header_name(h), http_fields[f].htp_field)) {
-                            tolog = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (!tolog) {
-                continue;
-            }
-        }
-        array_empty = false;
-        SCJbStartObject(js);
-        size_t size_name = htp_header_name_len(h) < MAX_SIZE_HEADER_NAME - 1
-                                   ? htp_header_name_len(h)
-                                   : MAX_SIZE_HEADER_NAME - 1;
-        memcpy(name, htp_header_name_ptr(h), size_name);
-        name[size_name] = '\0';
-        SCJbSetString(js, "name", name);
-        size_t size_value = htp_header_value_len(h) < MAX_SIZE_HEADER_VALUE - 1
-                                    ? htp_header_value_len(h)
-                                    : MAX_SIZE_HEADER_VALUE - 1;
-        memcpy(value, htp_header_value_ptr(h), size_value);
-        value[size_value] = '\0';
-        SCJbSetString(js, "value", value);
-        SCJbClose(js);
-    }
-    if (array_empty) {
-        SCJbRestoreMark(js, &mark);
-    } else {
-        // Close array.
-        SCJbClose(js);
-    }
-}
-
 static void BodyPrintableBuffer(SCJsonBuilder *js, HtpBody *body, const char *key)
 {
     if (body->sb != NULL && body->sb->region.buf != NULL) {
@@ -483,6 +427,47 @@ void EveHttpLogJSONHeaderPrintable(SCJsonBuilder *js, Flow *f, uint64_t tx_id)
     }
 }
 
+static void EveHttpLogJSONHeader(SCJsonBuilder *js, uint32_t direction, htp_tx_t *tx)
+{
+    HtpTxUserData *htud = (HtpTxUserData *)htp_tx_get_user_data(tx);
+    if (unlikely(htud == NULL)) {
+        return;
+    }
+
+    if ((direction & LOG_HTTP_REQ_HEADERS) && htud->request_headers_raw != NULL &&
+            htud->request_headers_raw_len > 0) {
+        SCJbSetPrintAsciiString(js, "http_request_header", htud->request_headers_raw,
+                htud->request_headers_raw_len);
+    }
+
+    if ((direction & LOG_HTTP_RES_HEADERS) && htud->response_headers_raw != NULL &&
+            htud->response_headers_raw_len > 0) {
+        SCJbSetPrintAsciiString(js, "http_response_header", htud->response_headers_raw,
+                htud->response_headers_raw_len);
+    }
+
+    if ((direction & LOG_HTTP_RES_HEADERS) && htp_tx_response_line(tx) != NULL) {
+        SCJbSetStringFromBytes(js, "http_response_line", bstr_ptr(htp_tx_response_line(tx)),
+                (uint32_t)bstr_len(htp_tx_response_line(tx)));
+    }
+}
+
+static void EveHttpLogJSONBody(SCJsonBuilder *js, uint32_t direction, htp_tx_t *tx)
+{
+    HtpTxUserData *htud = (HtpTxUserData *)htp_tx_get_user_data(tx);
+    if (unlikely(htud == NULL)) {
+        return;
+    }
+
+    if (direction & LOG_HTTP_REQ_BODY) {
+        BodyBase64Buffer(js, &htud->request_body, "http_request_body");
+    }
+
+    if (direction & LOG_HTTP_RES_BODY) {
+        BodyBase64Buffer(js, &htud->response_body, "http_response_body");
+    }
+}
+
 /* JSON format logging */
 static void EveHttpLogJSON(JsonHttpLogThread *aft, SCJsonBuilder *js, htp_tx_t *tx, uint64_t tx_id)
 {
@@ -492,10 +477,14 @@ static void EveHttpLogJSON(JsonHttpLogThread *aft, SCJsonBuilder *js, htp_tx_t *
     EveHttpLogJSONBasic(js, tx);
     if (http_ctx->flags & LOG_HTTP_EXTENDED)
         EveHttpLogJSONExtended(js, tx);
-    if (http_ctx->flags & LOG_HTTP_REQ_HEADERS || http_ctx->fields != 0)
-        EveHttpLogJSONHeaders(js, LOG_HTTP_REQ_HEADERS, tx, http_ctx);
-    if (http_ctx->flags & LOG_HTTP_RES_HEADERS || http_ctx->fields != 0)
-        EveHttpLogJSONHeaders(js, LOG_HTTP_RES_HEADERS, tx, http_ctx);
+    if (http_ctx->flags & LOG_HTTP_REQ_HEADERS)
+        EveHttpLogJSONHeader(js, LOG_HTTP_REQ_HEADERS, tx);
+    if (http_ctx->flags & LOG_HTTP_RES_HEADERS)
+        EveHttpLogJSONHeader(js, LOG_HTTP_RES_HEADERS, tx);
+    if (http_ctx->flags & LOG_HTTP_REQ_BODY)
+        EveHttpLogJSONBody(js, LOG_HTTP_REQ_BODY, tx);
+    if (http_ctx->flags & LOG_HTTP_RES_BODY)
+        EveHttpLogJSONBody(js, LOG_HTTP_RES_BODY, tx);
 
     SCJbClose(js);
 }
@@ -608,6 +597,17 @@ static OutputInitResult OutputHttpLogInitSub(SCConfNode *conf, OutputCtx *parent
                 http_ctx->flags |= LOG_HTTP_REQ_HEADERS;
             } else if (strncmp(all_headers, "response", 8) == 0) {
                 http_ctx->flags |= LOG_HTTP_RES_HEADERS;
+            }
+        }
+        const char *all_bodies = SCConfNodeLookupChildValue(conf, "dump-all-bodies");
+        if (all_bodies != NULL) {
+            if (strncmp(all_bodies, "both", 4) == 0) {
+                http_ctx->flags |= LOG_HTTP_REQ_BODY;
+                http_ctx->flags |= LOG_HTTP_RES_BODY;
+            } else if (strncmp(all_bodies, "request", 7) == 0) {
+                http_ctx->flags |= LOG_HTTP_REQ_BODY;
+            } else if (strncmp(all_bodies, "response", 8) == 0) {
+                http_ctx->flags |= LOG_HTTP_RES_BODY;
             }
         }
         SCConfNode *custom;

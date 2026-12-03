@@ -258,6 +258,9 @@ outputs:
             # set this value to one and only one from {both, request, response}
             # to dump all HTTP headers for every HTTP request and/or response
             # dump-all-headers: none
+            # set this value to one and only one from {both, request, response}
+            # to dump all HTTP bodys for every HTTP request and/or response
+            # dump-all-bodies: none
         - dns:
             # Suricata 8.0 uses a new DNS logging format, to keep with
             # the old format while you upgrade the version can be set
