@@ -347,6 +347,8 @@ int DetectPcrePayloadMatch(DetectEngineThreadCtx *det_ctx, const Signature *s,
             }
 
             PCRE2_SIZE *ov = pcre2_get_ovector_pointer(match);
+            DetectMatchDataSet(det_ctx, smd, s, ptr + ov[0],
+                    (uint32_t)((ptr + ov[0]) - payload), (uint32_t)(ov[1] - ov[0]));
             /* update offset for pcre RELATIVE */
             det_ctx->buffer_offset = (uint32_t)((ptr + ov[1]) - payload);
             det_ctx->pcre_match_start_offset = (uint32_t)((ptr + ov[0] + 1) - payload);

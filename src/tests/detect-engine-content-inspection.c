@@ -314,6 +314,108 @@ static int DetectEngineContentInspectionTest17(void)
     TEST_FOOTER;
 }
 
+/** \brief match bookkeeping for content and pcre */
+static int DetectEngineContentInspectionMatchDataTest(void)
+{
+    TEST_HEADER;
+
+    DetectEngineCtx *de_ctx = DetectEngineCtxInit();
+    FAIL_IF_NULL(de_ctx);
+    de_ctx->flags |= DE_QUIET;
+
+    Signature *s_content = DetectEngineAppendSig(de_ctx,
+            "alert tcp any any -> any any (content:\"b\"; sid:1; rev:1;)");
+    FAIL_IF_NULL(s_content);
+    Signature *s_pcre =
+            DetectEngineAppendSig(de_ctx, "alert tcp any any -> any any (pcre:\"/c/\"; sid:2; rev:1;)");
+    FAIL_IF_NULL(s_pcre);
+    Signature *s_multi = DetectEngineAppendSig(de_ctx,
+            "alert tcp any any -> any any (content:\"a\"; content:\"b\"; sid:3; rev:1;)");
+    FAIL_IF_NULL(s_multi);
+    Signature *s_repeat = DetectEngineAppendSig(de_ctx,
+            "alert tcp any any -> any any (content:\"a\"; sid:4; rev:1;)");
+    FAIL_IF_NULL(s_repeat);
+
+    SigGroupBuild(de_ctx);
+    DetectEngineThreadCtx *det_ctx = NULL;
+    DetectEngineThreadCtxInit(&tv, (void *)de_ctx, (void *)&det_ctx);
+    FAIL_IF_NULL(det_ctx);
+
+    DetectEngineSetStoreAlertMatchData(true, 4096, 8);
+
+    DetectMatchDataReset(det_ctx);
+    int r = DetectEngineContentInspection(de_ctx, det_ctx, s_content,
+            s_content->sm_arrays[DETECT_SM_LIST_PMATCH], NULL, &f, (uint8_t *)"ab", 2, 0,
+            DETECT_CI_FLAGS_SINGLE, DETECT_ENGINE_CONTENT_INSPECTION_MODE_PAYLOAD);
+    FAIL_IF_NOT(r == 1);
+    FAIL_IF_NOT(det_ctx->match_count == 1);
+    FAIL_IF_NOT(det_ctx->matches[0].sig == s_content);
+    FAIL_IF_NOT(det_ctx->matches[0].offset == 1);
+    FAIL_IF_NOT(det_ctx->matches[0].len == 1);
+    FAIL_IF_NOT(det_ctx->matches[0].ptr != NULL && det_ctx->matches[0].ptr[0] == 'b');
+
+    DetectMatchDataReset(det_ctx);
+    r = DetectEngineContentInspection(de_ctx, det_ctx, s_pcre,
+            s_pcre->sm_arrays[DETECT_SM_LIST_PMATCH], NULL, &f, (uint8_t *)"bc", 2, 0,
+            DETECT_CI_FLAGS_SINGLE, DETECT_ENGINE_CONTENT_INSPECTION_MODE_PAYLOAD);
+    FAIL_IF_NOT(r == 1);
+    FAIL_IF_NOT(det_ctx->match_count == 1);
+    FAIL_IF_NOT(det_ctx->matches[0].sig == s_pcre);
+    FAIL_IF_NOT(det_ctx->matches[0].offset == 1);
+    FAIL_IF_NOT(det_ctx->matches[0].len == 1);
+    FAIL_IF_NOT(det_ctx->matches[0].ptr != NULL && det_ctx->matches[0].ptr[0] == 'c');
+
+    /* all content matches of a rule are kept, in order */
+    DetectMatchDataReset(det_ctx);
+    r = DetectEngineContentInspection(de_ctx, det_ctx, s_multi,
+            s_multi->sm_arrays[DETECT_SM_LIST_PMATCH], NULL, &f, (uint8_t *)"ab", 2, 0,
+            DETECT_CI_FLAGS_SINGLE, DETECT_ENGINE_CONTENT_INSPECTION_MODE_PAYLOAD);
+    FAIL_IF_NOT(r == 1);
+    FAIL_IF_NOT(det_ctx->match_count == 2);
+    FAIL_IF_NOT(det_ctx->matches[0].offset == 0);
+    FAIL_IF_NOT(det_ctx->matches[0].len == 1);
+    FAIL_IF_NOT(det_ctx->matches[0].ptr[0] == 'a');
+    FAIL_IF_NOT(det_ctx->matches[1].offset == 1);
+    FAIL_IF_NOT(det_ctx->matches[1].len == 1);
+    FAIL_IF_NOT(det_ctx->matches[1].ptr[0] == 'b');
+
+    /* the same keyword matching multiple times is only recorded once */
+    DetectMatchDataReset(det_ctx);
+    r = DetectEngineContentInspection(de_ctx, det_ctx, s_repeat,
+            s_repeat->sm_arrays[DETECT_SM_LIST_PMATCH], NULL, &f, (uint8_t *)"aa", 2, 0,
+            DETECT_CI_FLAGS_SINGLE, DETECT_ENGINE_CONTENT_INSPECTION_MODE_PAYLOAD);
+    FAIL_IF_NOT(r == 1);
+    FAIL_IF_NOT(det_ctx->match_count == 1);
+
+    /* transform chain of the inspected buffer is copied per match */
+    DetectEngineTransforms xf = { 0 };
+    xf.cnt = 2;
+    xf.transforms[0].transform = DETECT_TRANSFORM_PCREXFORM;
+    xf.transforms[1].transform = DETECT_TRANSFORM_LUAXFORM;
+    DetectMatchDataReset(det_ctx);
+    det_ctx->match_transforms = &xf;
+    r = DetectEngineContentInspection(de_ctx, det_ctx, s_content,
+            s_content->sm_arrays[DETECT_SM_LIST_PMATCH], NULL, &f, (uint8_t *)"ab", 2, 0,
+            DETECT_CI_FLAGS_SINGLE, DETECT_ENGINE_CONTENT_INSPECTION_MODE_PAYLOAD);
+    FAIL_IF_NOT(r == 1);
+    FAIL_IF_NOT(det_ctx->match_count == 1);
+    FAIL_IF_NOT(det_ctx->matches[0].transform_cnt == 2);
+    FAIL_IF_NOT(det_ctx->matches[0].transform_ids[0] == DETECT_TRANSFORM_PCREXFORM);
+    FAIL_IF_NOT(det_ctx->matches[0].transform_ids[1] == DETECT_TRANSFORM_LUAXFORM);
+
+    DetectMatchDataReset(det_ctx);
+    r = DetectEngineContentInspection(de_ctx, det_ctx, s_content,
+            s_content->sm_arrays[DETECT_SM_LIST_PMATCH], NULL, &f, (uint8_t *)"ab", 2, 0,
+            DETECT_CI_FLAGS_SINGLE, DETECT_ENGINE_CONTENT_INSPECTION_MODE_PAYLOAD);
+    FAIL_IF_NOT(r == 1);
+    FAIL_IF_NOT(det_ctx->matches[0].transform_cnt == 0);
+
+    DetectEngineSetStoreAlertMatchData(false, 0, 0);
+    DetectEngineThreadCtxDeinit(&tv, det_ctx);
+    DetectEngineCtxFree(de_ctx);
+    PASS;
+}
+
 void DetectEngineContentInspectionRegisterTests(void)
 {
     UtRegisterTest("DetectEngineContentInspectionTest01",
@@ -346,6 +448,8 @@ void DetectEngineContentInspectionRegisterTests(void)
             DetectEngineContentInspectionTest14);
     UtRegisterTest("DetectEngineContentInspectionTest17 negative distance",
             DetectEngineContentInspectionTest17);
+    UtRegisterTest("DetectEngineContentInspectionMatchDataTest",
+            DetectEngineContentInspectionMatchDataTest);
 }
 
 #undef TEST_HEADER

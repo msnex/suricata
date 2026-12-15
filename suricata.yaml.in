@@ -203,6 +203,10 @@ outputs:
             # http-header-printable: yes # Requires metadata; enable dumping of HTTP raw header in printable format
             # websocket-payload: yes   # Requires metadata; enable dumping of WebSocket Payload in Base64
             # websocket-payload-printable: yes # Requires metadata; enable dumping of WebSocket Payload in printable format
+            # matched: yes             # enable dumping the matched content/pcre segments in Base64
+            # matched-printable: yes   # enable dumping the matched content/pcre segments in printable (lossy) format
+            # matched-data-size: 128 # max size of each matched segment to store
+            # matched-count: 8         # max number of matched segments to store (1-32)
 
             # Enable the logging of tagged packets for rules using the
             # "tag" keyword.

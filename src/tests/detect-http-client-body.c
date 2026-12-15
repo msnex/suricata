@@ -2847,6 +2847,122 @@ static int DetectHttpClientBodyIsdataatParseTest(void)
     PASS;
 }
 
+/** \brief transform chain of the matched buffer is recorded in the alert */
+static int DetectHttpClientBodyTransformTest(void)
+{
+    TcpSession ssn;
+    Packet *p = NULL;
+    ThreadVars th_v;
+    DetectEngineCtx *de_ctx = NULL;
+    DetectEngineThreadCtx *det_ctx = NULL;
+    HtpState *http_state = NULL;
+    Flow f;
+    uint8_t http_buf[] =
+        "POST / HTTP/1.1\r\n"
+        "Host: example.com\r\n"
+        "Content-Length: 20\r\n"
+        "\r\n"
+        "Y2F0IC9ldGMvcGFzc3dk";
+    uint32_t http_len = sizeof(http_buf) - 1;
+    int result = 0;
+    AppLayerParserThreadCtx *alp_tctx = AppLayerParserThreadCtxAlloc();
+
+    memset(&th_v, 0, sizeof(th_v));
+    memset(&f, 0, sizeof(f));
+    memset(&ssn, 0, sizeof(ssn));
+
+    p = UTHBuildPacket(NULL, 0, IPPROTO_TCP);
+
+    FLOW_INITIALIZE(&f);
+    f.protoctx = (void *)&ssn;
+    f.proto = IPPROTO_TCP;
+    f.flags |= FLOW_IPV4;
+
+    p->flow = &f;
+    p->flowflags |= FLOW_PKT_TOSERVER;
+    p->flowflags |= FLOW_PKT_ESTABLISHED;
+    p->flags |= PKT_HAS_FLOW|PKT_STREAM_EST;
+    f.alproto = ALPROTO_HTTP1;
+
+    StreamTcpInitConfig(true);
+
+    de_ctx = DetectEngineCtxInit();
+    if (de_ctx == NULL)
+        goto end;
+
+    de_ctx->flags |= DE_QUIET;
+
+    Signature *s = DetectEngineAppendSig(de_ctx, "alert http any any -> any any "
+                                                 "(msg:\"http body base64 test\"; "
+                                                 "http.request_body; from_base64; "
+                                                 "content:\"cat /etc/passwd\"; sid:1;)");
+    FAIL_IF_NULL(s);
+
+    SigGroupBuild(de_ctx);
+    DetectEngineThreadCtxInit(&th_v, (void *)de_ctx, (void *)&det_ctx);
+
+    int r = AppLayerParserParse(
+            NULL, alp_tctx, &f, ALPROTO_HTTP1, STREAM_TOSERVER, http_buf, http_len);
+    if (r != 0) {
+        printf("toserver chunk 1 returned %" PRId32 ", expected 0: ", r);
+        result = 0;
+        goto end;
+    }
+
+    http_state = f.alstate;
+    if (http_state == NULL) {
+        printf("no http state: \n");
+        result = 0;
+        goto end;
+    }
+
+    DetectEngineSetStoreAlertMatchData(true, 4096, 8);
+    SigMatchSignatures(&th_v, de_ctx, det_ctx, p);
+    DetectEngineSetStoreAlertMatchData(false, 0, 0);
+
+    if (!(PacketAlertCheck(p, 1))) {
+        printf("sid 1 didn't match but should have\n");
+        goto end;
+    }
+
+    int found = 0;
+    for (int i = 0; i < p->alerts.cnt; i++) {
+        const PacketAlert *pa = &p->alerts.alerts[i];
+        if (pa->s == NULL || pa->s->id != 1 || pa->matches == NULL || pa->match_count == 0) {
+            continue;
+        }
+        const PacketAlertMatch *pm = &pa->matches[0];
+        if (pm->transform_cnt != 1) {
+            printf("expected 1 transform, got %u\n", pm->transform_cnt);
+            goto end;
+        }
+        const int id = pm->transform_ids[0];
+        if (id < 0 || id >= DETECT_TBLSIZE || sigmatch_table[id].name == NULL ||
+                strcmp(sigmatch_table[id].name, "from_base64") != 0) {
+            printf("unexpected transform name\n");
+            goto end;
+        }
+        found = 1;
+    }
+    if (!found) {
+        printf("no alert with matched transform data\n");
+        goto end;
+    }
+
+    result = 1;
+end:
+    DetectEngineSetStoreAlertMatchData(false, 0, 0);
+    if (alp_tctx != NULL)
+        AppLayerParserThreadCtxFree(alp_tctx);
+    if (de_ctx != NULL)
+        DetectEngineCtxFree(de_ctx);
+
+    StreamTcpFreeConfig(true);
+    FLOW_DESTROY(&f);
+    UTHFreePackets(&p, 1);
+    return result;
+}
+
 void DetectHttpClientBodyRegisterTests(void)
 {
     UtRegisterTest("DetectHttpClientBodyParserTest01", DetectHttpClientBodyParserTest01);
@@ -2881,6 +2997,7 @@ void DetectHttpClientBodyRegisterTests(void)
     UtRegisterTest("DetectHttpClientBodyTest34", DetectHttpClientBodyTest34);
     UtRegisterTest("DetectHttpClientBodyTest35", DetectHttpClientBodyTest35);
     UtRegisterTest("DetectHttpClientBodyTest36", DetectHttpClientBodyTest36);
+    UtRegisterTest("DetectHttpClientBodyTransformTest", DetectHttpClientBodyTransformTest);
 
     UtRegisterTest("DetectHttpClientBodyIsdataatParseTest",
             DetectHttpClientBodyIsdataatParseTest);

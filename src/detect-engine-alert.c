@@ -20,6 +20,7 @@
 
 #include "detect.h"
 #include "detect-parse.h"
+#include "detect-engine.h"
 #include "detect-engine-alert.h"
 #include "detect-engine-threshold.h"
 #include "detect-engine-tag.h"
@@ -372,8 +373,8 @@ static inline int PacketAlertSetContext(
 
 /** \internal
  */
-static inline PacketAlert PacketAlertSet(
-        DetectEngineThreadCtx *det_ctx, const Signature *s, uint64_t tx_id, uint8_t alert_flags)
+static inline PacketAlert PacketAlertSet(DetectEngineThreadCtx *det_ctx, const Signature *s,
+        uint64_t tx_id, uint8_t alert_flags, bool store_match)
 {
     PacketAlert pa;
     pa.iid = s->iid;
@@ -383,6 +384,50 @@ static inline PacketAlert PacketAlertSet(
     /* Set tx_id if the frame has it */
     pa.tx_id = tx_id;
     pa.frame_id = (alert_flags & PACKET_ALERT_FLAG_FRAME) ? det_ctx->frame_id : 0;
+    pa.matches = NULL;
+    pa.match_count = 0;
+
+    if (store_match && det_ctx->match_count > 0) {
+        const uint32_t max_size = DetectEngineGetAlertMatchDataMaxSize();
+        const uint32_t max_count = DetectEngineGetAlertMatchDataMaxCount();
+        if (max_size > 0 && max_count > 0) {
+            uint32_t n = det_ctx->match_count < max_count ? det_ctx->match_count : max_count;
+            PacketAlertMatch *match_arr = SCCalloc(n, sizeof(PacketAlertMatch));
+            if (match_arr != NULL) {
+                uint32_t count = 0;
+                for (uint32_t i = 0; i < n; i++) {
+                    const DetectMatchData *m = &det_ctx->matches[i];
+                    if (m->sig != s || m->len == 0 || m->ptr == NULL) {
+                        continue;
+                    }
+                    PacketAlertMatch *pm = &match_arr[count++];
+                    const uint32_t stored = m->len < max_size ? m->len : max_size;
+                    pm->data = SCMalloc(stored);
+                    if (pm->data != NULL) {
+                        memcpy(pm->data, m->ptr, stored);
+                        pm->data_len = stored;
+                    }
+                    pm->match_len = m->len;
+                    pm->offset = m->stream_offset + m->offset;
+                    pm->buffer_id = m->buffer_id;
+                    pm->transform_cnt = m->transform_cnt;
+                    if (pm->transform_cnt > PACKET_ALERT_MATCH_TRANSFORMS_MAX) {
+                        pm->transform_cnt = PACKET_ALERT_MATCH_TRANSFORMS_MAX;
+                    }
+                    for (uint8_t t = 0; t < pm->transform_cnt; t++) {
+                        pm->transform_ids[t] = m->transform_ids[t];
+                    }
+                }
+                if (count > 0) {
+                    pa.matches = match_arr;
+                    pa.match_count = (uint16_t)count;
+                } else {
+                    SCFree(match_arr);
+                }
+            }
+        }
+    }
+
     PacketAlertSetContext(det_ctx, &pa, s);
     return pa;
 }
@@ -396,7 +441,7 @@ void AlertQueueAppend(DetectEngineThreadCtx *det_ctx, const Signature *s, Packet
     /* first time we see a drop action signature, set that in the packet */
     /* we do that even before inserting into the queue, so we save it even if appending fails */
     if (p->alerts.drop.action == 0 && s->action & ACTION_DROP) {
-        p->alerts.drop = PacketAlertSet(det_ctx, s, tx_id, alert_flags);
+        p->alerts.drop = PacketAlertSet(det_ctx, s, tx_id, alert_flags, false);
         SCLogDebug("sid %u: set PacketAlert drop action. s->iid %" PRIu32 "", s->id, s->iid);
     }
 
@@ -409,7 +454,11 @@ void AlertQueueAppend(DetectEngineThreadCtx *det_ctx, const Signature *s, Packet
             return;
         }
     }
-    det_ctx->alert_queue[pos] = PacketAlertSet(det_ctx, s, tx_id, alert_flags);
+    det_ctx->alert_queue[pos] = PacketAlertSet(det_ctx, s, tx_id, alert_flags, true);
+    if (det_ctx->alert_queue[pos].match_count > 0) {
+        /* make sure PacketAlertRecycle() frees the match data on packet reuse */
+        p->flags |= PKT_ALERT_CTX_USED;
+    }
 
     SCLogDebug("packet %" PRIu64 ": appending sid %" PRIu32 ", s->iid %" PRIu32 " to alert queue",
             p->pcap_cnt, s->id, s->iid);
@@ -726,10 +775,14 @@ static inline void PacketAlertFinalizeProcessQueue(
             p->alerts.suppressed++;
         } else if (p->alerts.cnt < packet_alert_max) {
             p->alerts.alerts[p->alerts.cnt] = *pa;
+            /* ownership of the matched segments moved to the packet */
+            pa->matches = NULL;
+            pa->match_count = 0;
             SCLogDebug("Appending sid %" PRIu32 " alert to Packet::alerts at pos %u", s->id, i);
 
             /* pass w/o alert found, we're done. Alert is not logged. */
             if ((pa->action & (ACTION_PASS | ACTION_ALERT)) == ACTION_PASS) {
+                PacketAlertMatchesFree(&p->alerts.alerts[p->alerts.cnt]);
                 SCLogDebug("sid:%u: is a pass rule, so break out of loop", s->id);
                 if (!have_fw_rules)
                     break;
@@ -770,6 +823,12 @@ fw_dropped:
                 SCLogDebug("packet %" PRIu64 ": FLOW_ACTION_ACCEPT set from firewall", p->pcap_cnt);
             }
         }
+    }
+
+    /* free match data of queue entries that were not moved to the packet
+     * (threshold suppression, discarded alerts, firewall skips, pass rules) */
+    for (uint16_t i = 0; i < det_ctx->alert_queue_size; i++) {
+        PacketAlertMatchesFree(&det_ctx->alert_queue[i]);
     }
 }
 

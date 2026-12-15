@@ -149,6 +149,18 @@ PacketAlert *PacketAlertCreate(void)
     return pa_array;
 }
 
+void PacketAlertMatchesFree(PacketAlert *pa)
+{
+    if (pa->matches != NULL) {
+        for (uint16_t i = 0; i < pa->match_count; i++) {
+            SCFree(pa->matches[i].data);
+        }
+        SCFree(pa->matches);
+    }
+    pa->matches = NULL;
+    pa->match_count = 0;
+}
+
 void PacketAlertRecycle(PacketAlert *pa_array, uint16_t cnt)
 {
     if (pa_array == NULL)
@@ -163,6 +175,7 @@ void PacketAlertRecycle(PacketAlert *pa_array, uint16_t cnt)
             current_json = next_json;
         }
         pa_array[i].json_info = NULL;
+        PacketAlertMatchesFree(&pa_array[i]);
     }
 }
 
@@ -178,6 +191,7 @@ void PacketAlertFree(PacketAlert *pa_array)
             SCFree(allocated_json);
             allocated_json = next_json;
         }
+        PacketAlertMatchesFree(&pa_array[i]);
     }
     SCFree(pa_array);
 }

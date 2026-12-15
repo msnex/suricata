@@ -28,7 +28,7 @@
 #define SURICATA_OUTPUT_JSON_ALERT_H
 
 void JsonAlertLogRegister(void);
-void AlertJsonHeader(const Packet *p, const PacketAlert *pa, SCJsonBuilder *js, uint16_t flags,
+void AlertJsonHeader(const Packet *p, const PacketAlert *pa, SCJsonBuilder *js, uint64_t flags,
         JsonAddrInfo *addr, char *xff_buffer);
 void EveAddVerdict(SCJsonBuilder *jb, const Packet *p);
 

@@ -76,6 +76,58 @@ struct DetectEngineContentInspectionCtx {
     } recursion;
 };
 
+void DetectMatchDataReset(DetectEngineThreadCtx *det_ctx)
+{
+    det_ctx->match_count = 0;
+    det_ctx->match_stream_offset = 0;
+    det_ctx->match_buffer_id = 0;
+    det_ctx->match_transforms = NULL;
+}
+
+void DetectMatchDataSet(DetectEngineThreadCtx *det_ctx, const SigMatchData *smd,
+        const Signature *s, const uint8_t *ptr, uint32_t offset, uint32_t len)
+{
+    DetectMatchData *m = NULL;
+
+    if (!DetectEngineStoreAlertMatchDataEnable()) {
+        return;
+    }
+
+    for (uint32_t i = 0; i < det_ctx->match_count; i++) {
+        if (det_ctx->matches[i].smd == smd) {
+            /* same keyword matched again: update with the latest occurrence */
+            m = &det_ctx->matches[i];
+            break;
+        }
+    }
+
+    if (m == NULL) {
+        if (det_ctx->match_count >= DETECT_MATCH_DATA_MAX) {
+            return;
+        }
+        m = &det_ctx->matches[det_ctx->match_count++];
+        m->smd = smd;
+    }
+
+    m->sig = s;
+    m->ptr = ptr;
+    m->offset = offset;
+    m->len = len;
+    m->stream_offset = det_ctx->match_stream_offset;
+    m->buffer_id = det_ctx->match_buffer_id;
+    m->transform_cnt = 0;
+    if (det_ctx->match_transforms != NULL) {
+        int cnt = det_ctx->match_transforms->cnt;
+        if (cnt > DETECT_TRANSFORMS_MAX) {
+            cnt = DETECT_TRANSFORMS_MAX;
+        }
+        for (int i = 0; i < cnt; i++) {
+            m->transform_ids[i] = det_ctx->match_transforms->transforms[i].transform;
+        }
+        m->transform_cnt = (uint8_t)cnt;
+    }
+}
+
 /**
  * \brief Run the actual payload match functions
  *
@@ -112,6 +164,9 @@ static int DetectEngineContentInspectionInternal(DetectEngineThreadCtx *det_ctx,
 {
     SCEnter();
     KEYWORD_PROFILING_START;
+
+    /* base offset of the buffer we're inspecting, for the match bookkeeping */
+    det_ctx->match_stream_offset = stream_start_offset;
 
     ctx->recursion.count++;
     if (unlikely(ctx->recursion.count == ctx->recursion.limit)) {
@@ -341,6 +396,8 @@ static int DetectEngineContentInspectionInternal(DetectEngineThreadCtx *det_ctx,
             }
 
             SCLogDebug("content %" PRIu32 " matched at offset %" PRIu32 "", cd->id, match_offset);
+            DetectMatchDataSet(det_ctx, smd, s, found, (uint32_t)(found - buffer),
+                    cd->content_len);
             det_ctx->buffer_offset = match_offset;
 
             if ((cd->flags & DETECT_CONTENT_ENDS_WITH) == 0 || match_offset == buffer_len) {
@@ -696,6 +753,7 @@ static int DetectEngineContentInspectionInternal(DetectEngineThreadCtx *det_ctx,
                 if (det_ctx->base64_decoded_len) {
                     /* reset buffer offset, as we treat this like a new buffer */
                     det_ctx->buffer_offset = 0;
+                    det_ctx->match_buffer_id = DETECT_SM_LIST_BASE64_DATA;
                     KEYWORD_PROFILING_END(det_ctx, smd->type, 1);
                     int r = DetectEngineContentInspectionInternal(det_ctx, ctx, s,
                             s->sm_arrays[DETECT_SM_LIST_BASE64_DATA], NULL, f,
