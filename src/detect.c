@@ -828,6 +828,7 @@ static inline uint8_t DetectRulePacketRules(ThreadVars *const tv,
             goto next;
         }
 
+        DetectMatchDataReset(det_ctx);
         if (!DetectEnginePktInspectionRun(tv, det_ctx, s, pflow, p, &alert_flags)) {
             goto next;
         }
@@ -1280,6 +1281,9 @@ static int DetectRunTxInspectRule(ThreadVars *tv, DetectEngineCtx *de_ctx,
 
     TRACE_SID_TXS(s->id, tx, "starting %s", direction ? "toclient" : "toserver");
 
+    /* only keep match bookkeeping for the current rule evaluation */
+    DetectMatchDataReset(det_ctx);
+
     /* for a new inspection we inspect pkt header and packet matches */
     if (likely(stored_flags == NULL)) {
         TRACE_SID_TXS(s->id, tx, "first inspect, run packet matches");
@@ -1344,6 +1348,11 @@ static int DetectRunTxInspectRule(ThreadVars *tv, DetectEngineCtx *de_ctx,
                     }
                 }
             }
+
+            /* buffer the current engine inspects, used for the match bookkeeping */
+            det_ctx->match_buffer_id =
+                    engine->sm_list_base ? engine->sm_list_base : engine->sm_list;
+            det_ctx->match_transforms = engine->v2.transforms;
 
             uint8_t engine_flags = flow_flags;
             if (direction != engine->dir) {
@@ -2763,6 +2772,7 @@ static void DetectRunFrames(ThreadVars *tv, DetectEngineCtx *de_ctx, DetectEngin
 
             /* call individual rule inspection */
             RULE_PROFILING_START(p);
+            DetectMatchDataReset(det_ctx);
             bool r = DetectRunInspectRuleHeader(p, f, s, s->flags, s->proto.flags);
             if (r) {
                 r = DetectRunFrameInspectRule(tv, det_ctx, s, f, p, frames, frame);

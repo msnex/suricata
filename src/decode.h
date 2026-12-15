@@ -243,6 +243,20 @@ struct PacketContextData {
     struct PacketContextData *next;
 };
 
+/** keep in sync with DETECT_TRANSFORMS_MAX in detect.h */
+#define PACKET_ALERT_MATCH_TRANSFORMS_MAX 16
+
+/** one content/pcre matched segment stored in an alert */
+typedef struct PacketAlertMatch_ {
+    uint8_t *data;       /**< owned copy of the matched segment, may be NULL */
+    uint32_t data_len;   /**< stored bytes in data */
+    uint32_t match_len;  /**< full matched length, before truncation */
+    uint64_t offset;     /**< offset in the inspected buffer, informational */
+    int32_t buffer_id;   /**< DetectBufferType id, 0 if unknown */
+    uint8_t transform_cnt; /**< number of rule transforms that produced the segment */
+    int transform_ids[PACKET_ALERT_MATCH_TRANSFORMS_MAX]; /**< transform keyword ids, in order */
+} PacketAlertMatch;
+
 /* structure to store the sids/gids/etc the detection engine
  * found in this packet */
 typedef struct PacketAlert_ {
@@ -253,6 +267,9 @@ typedef struct PacketAlert_ {
     uint64_t tx_id; /* Used for sorting */
     int64_t frame_id;
     struct PacketContextData *json_info;
+    /** content/pcre matched segments (owned), copied at match time */
+    PacketAlertMatch *matches;
+    uint16_t match_count;
 } PacketAlert;
 
 /**
@@ -298,6 +315,7 @@ PacketAlert *PacketAlertCreate(void);
 void PacketAlertRecycle(PacketAlert *pa_array, uint16_t cnt);
 
 void PacketAlertFree(PacketAlert *pa);
+void PacketAlertMatchesFree(PacketAlert *pa);
 
 /** number of decoder events we support per packet. Power of 2 minus 1
  *  for memory layout */

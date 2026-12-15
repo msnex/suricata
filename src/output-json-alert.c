@@ -88,6 +88,8 @@
 #define LOG_JSON_REFERENCE                BIT_U64(14)
 #define LOG_JSON_HTTP_HEADER              BIT_U64(15)
 #define LOG_JSON_HTTP_HEADER_BASE64       BIT_U64(16)
+#define LOG_JSON_MATCHED                  BIT_U64(17)
+#define LOG_JSON_MATCHED_PRINTABLE        BIT_U64(18)
 
 #define METADATA_DEFAULTS ( LOG_JSON_FLOW |                        \
             LOG_JSON_APP_LAYER  |                                  \
@@ -103,6 +105,8 @@ typedef struct AlertJsonOutputCtx_ {
     LogFileCtx* file_ctx;
     uint64_t flags;
     uint32_t payload_buffer_size;
+    uint32_t match_data_size;
+    uint32_t match_count;
     HttpXFFCfg *xff_cfg;
     HttpXFFCfg *parent_xff_cfg;
     OutputJsonCtx *eve_ctx;
@@ -209,7 +213,60 @@ static void AlertJsonMetadata(const PacketAlert *pa, SCJsonBuilder *js)
     }
 }
 
-void AlertJsonHeader(const Packet *p, const PacketAlert *pa, SCJsonBuilder *js, uint16_t flags,
+/** \internal
+ *  \brief log the matched content/pcre segment, if available and enabled.
+ */
+static void AlertAddMatched(const PacketAlert *pa, SCJsonBuilder *js, const uint64_t flags)
+{
+    if (pa->matches == NULL || pa->match_count == 0 ||
+            (flags & (LOG_JSON_MATCHED | LOG_JSON_MATCHED_PRINTABLE)) == 0) {
+        return;
+    }
+
+    SCJbOpenArray(js, "matched");
+    for (uint16_t i = 0; i < pa->match_count; i++) {
+        const PacketAlertMatch *pm = &pa->matches[i];
+        if (pm->match_len == 0) {
+            continue;
+        }
+        SCJbStartObject(js);
+        const char *buffer = DetectBufferTypeGetNameById(pm->buffer_id);
+        if (buffer != NULL) {
+            SCJbSetString(js, "buffer", buffer);
+        }
+        if (pm->transform_cnt > 0) {
+            SCJbOpenArray(js, "transforms");
+            for (uint8_t t = 0; t < pm->transform_cnt; t++) {
+                const int id = pm->transform_ids[t];
+                if (id < 0 || id >= DETECT_TBLSIZE) {
+                    continue;
+                }
+                const char *name = sigmatch_table[id].name;
+                if (name != NULL) {
+                    SCJbAppendString(js, name);
+                }
+            }
+            SCJbClose(js);
+        }
+        SCJbSetUint(js, "offset", pm->offset);
+        SCJbSetUint(js, "length", pm->match_len);
+        if (pm->data != NULL && pm->data_len > 0) {
+            if (flags & LOG_JSON_MATCHED) {
+                SCJbSetBase64(js, "data", pm->data, pm->data_len);
+            }
+            if (flags & LOG_JSON_MATCHED_PRINTABLE) {
+                SCJbSetPrintAsciiString(js, "data_printable", pm->data, pm->data_len);
+            }
+        }
+        if (pm->data == NULL || pm->data_len < pm->match_len) {
+            SCJbSetBool(js, "truncated", true);
+        }
+        SCJbClose(js);
+    }
+    SCJbClose(js);
+}
+
+void AlertJsonHeader(const Packet *p, const PacketAlert *pa, SCJsonBuilder *js, uint64_t flags,
         JsonAddrInfo *addr, char *xff_buffer)
 {
     const char *action = "allowed";
@@ -278,6 +335,9 @@ void AlertJsonHeader(const Packet *p, const PacketAlert *pa, SCJsonBuilder *js, 
         }
         SCJbClose(js);
     }
+
+    AlertAddMatched(pa, js, flags);
+
     if (flags & LOG_JSON_RULE) {
         SCJbSetString(js, "rule", pa->s->sig_str);
     }
@@ -1024,6 +1084,8 @@ static void JsonAlertLogSetupMetadata(AlertJsonOutputCtx *json_output_ctx, SCCon
 {
     static bool warn_no_meta = false;
     uint32_t payload_buffer_size = JSON_STREAM_BUFFER_SIZE;
+    uint32_t match_data_size = 4096;
+    uint32_t match_count = 8;
     uint64_t flags = METADATA_DEFAULTS;
 
     if (conf != NULL) {
@@ -1058,6 +1120,8 @@ static void JsonAlertLogSetupMetadata(AlertJsonOutputCtx *json_output_ctx, SCCon
         SetFlag(conf, "websocket-payload", LOG_JSON_WEBSOCKET_PAYLOAD_BASE64, &flags);
         SetFlag(conf, "verdict", LOG_JSON_VERDICT, &flags);
         SetFlag(conf, "payload-length", LOG_JSON_PAYLOAD_LENGTH, &flags);
+        SetFlag(conf, "matched", LOG_JSON_MATCHED, &flags);
+        SetFlag(conf, "matched-printable", LOG_JSON_MATCHED_PRINTABLE, &flags);
 
         /* Check for obsolete flags and warn that they have no effect. */
         static const char *deprecated_flags[] = { "http", "tls", "ssh", "smtp", "dnp3", "app-layer",
@@ -1087,6 +1151,30 @@ static void JsonAlertLogSetupMetadata(AlertJsonOutputCtx *json_output_ctx, SCCon
             }
         }
 
+        const char *match_data_size_value =
+                SCConfNodeLookupChildValue(conf, "matched-data-size");
+        if (match_data_size_value != NULL) {
+            uint32_t value;
+            if (ParseSizeStringU32(match_data_size_value, &value) < 0 || value == 0) {
+                SCLogError("Error parsing matched-data-size - %s. Killing engine",
+                        match_data_size_value);
+                exit(EXIT_FAILURE);
+            }
+            match_data_size = value;
+        }
+
+        const char *match_count_value = SCConfNodeLookupChildValue(conf, "matched-count");
+        if (match_count_value != NULL) {
+            uint32_t value;
+            if (ParseSizeStringU32(match_count_value, &value) < 0 || value == 0 ||
+                    value > DETECT_MATCH_DATA_MAX) {
+                SCLogError("Error parsing matched-count - %s (1-%u). Killing engine",
+                        match_count_value, DETECT_MATCH_DATA_MAX);
+                exit(EXIT_FAILURE);
+            }
+            match_count = value;
+        }
+
         if (!warn_no_meta && flags & JSON_BODY_LOGGING) {
             if (((flags & LOG_JSON_APP_LAYER) == 0)) {
                 SCLogWarning("HTTP body logging has been configured, however, "
@@ -1103,6 +1191,8 @@ static void JsonAlertLogSetupMetadata(AlertJsonOutputCtx *json_output_ctx, SCCon
     }
 
     json_output_ctx->payload_buffer_size = payload_buffer_size;
+    json_output_ctx->match_data_size = match_data_size;
+    json_output_ctx->match_count = match_count;
     json_output_ctx->flags |= flags;
 }
 
@@ -1142,6 +1232,10 @@ static OutputInitResult JsonAlertLogInitCtxSub(SCConfNode *conf, OutputCtx *pare
     json_output_ctx->eve_ctx = ajt;
 
     JsonAlertLogSetupMetadata(json_output_ctx, conf);
+    if (json_output_ctx->flags & (LOG_JSON_MATCHED | LOG_JSON_MATCHED_PRINTABLE)) {
+        DetectEngineSetStoreAlertMatchData(
+                true, json_output_ctx->match_data_size, json_output_ctx->match_count);
+    }
     json_output_ctx->xff_cfg = JsonAlertLogGetXffCfg(conf);
     if (json_output_ctx->xff_cfg == NULL) {
         json_output_ctx->parent_xff_cfg = ajt->xff_cfg;

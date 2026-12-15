@@ -50,6 +50,9 @@ void DetectBufferTypeRegisterValidateCallback(
 
 /* detect engine related buffer funcs */
 
+/* global buffer type id -> name lookup, without needing a DetectEngineCtx */
+const char *DetectBufferTypeGetNameById(const int id);
+
 int DetectEngineBufferTypeRegisterWithFrameEngines(DetectEngineCtx *de_ctx, const char *name,
         const int direction, const AppProto alproto, const uint8_t frame_type);
 int DetectEngineBufferTypeRegister(DetectEngineCtx *de_ctx, const char *name);
@@ -192,6 +195,19 @@ int DetectEnginePktInspectionSetup(Signature *s);
 void DetectEngineSetParseMetadata(void);
 void DetectEngineUnsetParseMetadata(void);
 int DetectEngineMustParseMetadata(void);
+
+/* store the matched content/pcre segment in alerts. Set by the eve alert
+ * output when the matched data logging is enabled. */
+void DetectEngineSetStoreAlertMatchData(
+        bool enable, uint32_t max_size, uint32_t max_count);
+bool DetectEngineStoreAlertMatchDataEnable(void);
+uint32_t DetectEngineGetAlertMatchDataMaxSize(void);
+uint32_t DetectEngineGetAlertMatchDataMaxCount(void);
+
+/* content/pcre match bookkeeping for the current rule evaluation */
+void DetectMatchDataReset(DetectEngineThreadCtx *det_ctx);
+void DetectMatchDataSet(DetectEngineThreadCtx *det_ctx, const SigMatchData *smd,
+        const Signature *s, const uint8_t *ptr, uint32_t offset, uint32_t len);
 
 bool DetectBufferIsPresent(const Signature *s, const uint32_t buf_id);
 

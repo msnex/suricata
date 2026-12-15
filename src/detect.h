@@ -1287,6 +1287,24 @@ typedef struct SigJsonContent {
     char json_content[SIG_JSON_CONTENT_ITEM_LEN];
 } SigJsonContent;
 
+/** structure to remember the buffer segment the last content/pcre match hit.
+ *  \note The data pointed to by ptr is only valid while the inspection buffer
+ *        is still around, so it must be copied before the packet is logged. */
+/** maximum number of content/pcre matches tracked per rule evaluation */
+#define DETECT_MATCH_DATA_MAX 32
+
+typedef struct DetectMatchData_ {
+    const Signature *sig;        /**< signature the match belongs to */
+    const SigMatchData *smd;     /**< keyword that matched, used to de-duplicate */
+    const uint8_t *ptr;          /**< first matched byte in the inspected buffer */
+    uint64_t stream_offset;      /**< buffer base offset (InspectionBuffer::inspect_offset) */
+    uint32_t offset;             /**< match offset relative to the inspected buffer */
+    uint32_t len;                /**< full matched length */
+    int buffer_id;               /**< DetectBufferType id (base buffer), 0 if unknown */
+    uint8_t transform_cnt;       /**< number of rule transforms applied to the buffer */
+    int transform_ids[DETECT_TRANSFORMS_MAX]; /**< transform keyword ids, in order */
+} DetectMatchData;
+
 /**
   * Detection engine thread data.
   */
@@ -1319,6 +1337,17 @@ typedef struct DetectEngineThreadCtx_ {
     /** used by pcre match function alone: normally in sync with buffer_offset, but
      *  points to 1 byte after the start of the last pcre match if a pcre match happened. */
     uint32_t pcre_match_start_offset;
+
+    /** content/pcre matches of the current rule evaluation, used for alert
+     *  logging. Kept until the rule is evaluated again. */
+    DetectMatchData matches[DETECT_MATCH_DATA_MAX];
+    uint32_t match_count;
+    /** base offset of the buffer currently being inspected */
+    uint64_t match_stream_offset;
+    /** buffer type currently being inspected */
+    int match_buffer_id;
+    /** transform chain of the buffer currently being inspected, NULL if none */
+    const DetectEngineTransforms *match_transforms;
 
     /** SPM thread context used for scanning. This has been cloned from the
      * prototype held by DetectEngineCtx. */

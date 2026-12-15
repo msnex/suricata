@@ -239,6 +239,10 @@ bool DetectRunFrameInspectRule(ThreadVars *tv, DetectEngineThreadCtx *det_ctx, c
 
             // TODO there should be only one inspect engine for this frame, ever?
 
+            det_ctx->match_buffer_id =
+                    e->sm_list_base ? e->sm_list_base : e->sm_list;
+            det_ctx->match_transforms = e->v1.transforms;
+
             if (e->v1.Callback(det_ctx, e, s, p, frames, frame)) {
                 SCLogDebug("sid %u: e %p Callback returned true", s->id, e);
                 return true;

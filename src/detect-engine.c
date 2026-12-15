@@ -1133,8 +1133,14 @@ void DetectEngineAppInspectionEngineSignatureFree(DetectEngineCtx *de_ctx, Signa
 #include "util-hash-lookup3.h"
 
 static HashListTable *g_buffer_type_hash = NULL;
+static HashListTable *g_buffer_type_hash_id = NULL;
 static int g_buffer_type_id = DETECT_SM_LIST_DYNAMIC_START;
 static int g_buffer_type_reg_closed = 0;
+
+/* set by the eve alert output when matched segment logging is enabled */
+static bool g_store_alert_match_data = false;
+static uint32_t g_alert_match_data_max_size = 0;
+static uint32_t g_alert_match_data_max_count = 0;
 
 int DetectBufferTypeMaxId(void)
 {
@@ -1277,6 +1283,16 @@ static int DetectBufferTypeInit(void)
     if (g_buffer_type_hash == NULL)
         return -1;
 
+    /* id -> name lookup that does not need a DetectEngineCtx. Entries are
+     * owned by g_buffer_type_hash. */
+    g_buffer_type_hash_id =
+            HashListTableInit(256, DetectBufferTypeHashIdFunc, DetectBufferTypeCompareIdFunc, NULL);
+    if (g_buffer_type_hash_id == NULL) {
+        HashListTableFree(g_buffer_type_hash);
+        g_buffer_type_hash = NULL;
+        return -1;
+    }
+
     return 0;
 }
 #if 0
@@ -1301,6 +1317,7 @@ static int DetectBufferTypeAdd(const char *string)
     map->id = g_buffer_type_id++;
 
     BUG_ON(HashListTableAdd(g_buffer_type_hash, (void *)map, 0) != 0);
+    BUG_ON(HashListTableAdd(g_buffer_type_hash_id, (void *)map, 0) != 0);
     SCLogDebug("buffer %s registered with id %d", map->name, map->id);
     return map->id;
 }
@@ -1413,6 +1430,48 @@ const char *DetectEngineBufferTypeGetNameById(const DetectEngineCtx *de_ctx, con
 {
     const DetectBufferType *res = DetectEngineBufferTypeGetById(de_ctx, id);
     return res ? res->name : NULL;
+}
+
+const char *DetectBufferTypeGetNameById(const int id)
+{
+    switch (id) {
+        case DETECT_SM_LIST_PMATCH:
+            return "payload";
+        case DETECT_SM_LIST_BASE64_DATA:
+            return "base64_data";
+        default:
+            break;
+    }
+    if (id <= 0 || g_buffer_type_hash_id == NULL) {
+        return NULL;
+    }
+    DetectBufferType lookup;
+    memset(&lookup, 0, sizeof(lookup));
+    lookup.id = id;
+    const DetectBufferType *res = HashListTableLookup(g_buffer_type_hash_id, &lookup, 0);
+    return res ? res->name : NULL;
+}
+
+void DetectEngineSetStoreAlertMatchData(bool enable, uint32_t max_size, uint32_t max_count)
+{
+    g_store_alert_match_data = enable;
+    g_alert_match_data_max_size = enable ? max_size : 0;
+    g_alert_match_data_max_count = enable ? max_count : 0;
+}
+
+bool DetectEngineStoreAlertMatchDataEnable(void)
+{
+    return g_store_alert_match_data;
+}
+
+uint32_t DetectEngineGetAlertMatchDataMaxSize(void)
+{
+    return g_store_alert_match_data ? g_alert_match_data_max_size : 0;
+}
+
+uint32_t DetectEngineGetAlertMatchDataMaxCount(void)
+{
+    return g_store_alert_match_data ? g_alert_match_data_max_count : 0;
 }
 
 static int DetectEngineBufferTypeAdd(DetectEngineCtx *de_ctx, const char *string)
@@ -1922,6 +1981,8 @@ bool DetectEnginePktInspectionRun(ThreadVars *tv,
     SCEnter();
 
     for (DetectEnginePktInspectionEngine *e = s->pkt_inspect; e != NULL; e = e->next) {
+        det_ctx->match_buffer_id = e->sm_list_base ? e->sm_list_base : e->sm_list;
+        det_ctx->match_transforms = e->v1.transforms;
         if (e->v1.Callback(det_ctx, e, s, p, alert_flags) != DETECT_ENGINE_INSPECT_SIG_MATCH) {
             SCLogDebug("sid %u: e %p Callback returned no match", s->id, e);
             return false;
