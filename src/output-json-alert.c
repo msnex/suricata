@@ -76,7 +76,7 @@
 #define LOG_JSON_PAYLOAD_BASE64    BIT_U64(2)
 #define LOG_JSON_TAGGED_PACKETS    BIT_U64(3)
 #define LOG_JSON_APP_LAYER         BIT_U64(4)
-#define LOG_JSON_FLOW              BIT_U64(5)
+// #define LOG_JSON_FLOW              BIT_U64(5)
 #define LOG_JSON_HTTP_BODY         BIT_U64(6)
 #define LOG_JSON_HTTP_BODY_BASE64  BIT_U64(7)
 #define LOG_JSON_RULE_METADATA     BIT_U64(8)
@@ -91,9 +91,7 @@
 #define LOG_JSON_MATCHED                  BIT_U64(17)
 #define LOG_JSON_MATCHED_PRINTABLE        BIT_U64(18)
 
-#define METADATA_DEFAULTS ( LOG_JSON_FLOW |                        \
-            LOG_JSON_APP_LAYER  |                                  \
-            LOG_JSON_RULE_METADATA)
+#define METADATA_DEFAULTS (LOG_JSON_APP_LAYER | LOG_JSON_RULE_METADATA)
 
 #define JSON_BODY_LOGGING                                                                          \
     (LOG_JSON_HTTP_BODY | LOG_JSON_HTTP_BODY_BASE64 | LOG_JSON_WEBSOCKET_PAYLOAD |                 \
@@ -851,27 +849,6 @@ static int AlertJson(ThreadVars *tv, JsonAlertLogThread *aft, const Packet *p)
             } else {
                 SCJbSetString(jb, "direction", "to_client");
             }
-
-            if (json_output_ctx->flags & LOG_JSON_FLOW) {
-                SCJbOpenObject(jb, "flow");
-                EveAddFlow(p->flow, jb);
-                if (p->flowflags & FLOW_PKT_TOCLIENT) {
-                    SCJbSetString(jb, "src_ip", addr.dst_ip);
-                    SCJbSetString(jb, "dest_ip", addr.src_ip);
-                    if (addr.sp > 0) {
-                        SCJbSetUint(jb, "src_port", addr.dp);
-                        SCJbSetUint(jb, "dest_port", addr.sp);
-                    }
-                } else {
-                    SCJbSetString(jb, "src_ip", addr.src_ip);
-                    SCJbSetString(jb, "dest_ip", addr.dst_ip);
-                    if (addr.sp > 0) {
-                        SCJbSetUint(jb, "src_port", addr.sp);
-                        SCJbSetUint(jb, "dest_port", addr.dp);
-                    }
-                }
-                SCJbClose(jb);
-            }
         }
 
         /* payload */
@@ -1102,7 +1079,6 @@ static void JsonAlertLogSetupMetadata(AlertJsonOutputCtx *json_output_ctx, SCCon
                             &flags);
                     SetFlag(rule_metadata, "reference", LOG_JSON_REFERENCE, &flags);
                 }
-                SetFlag(metadata, "flow", LOG_JSON_FLOW, &flags);
                 SetFlag(metadata, "app-layer", LOG_JSON_APP_LAYER, &flags);
             }
         }

@@ -195,7 +195,7 @@ void EveAddAppProto(Flow *f, SCJsonBuilder *js)
 
 }
 
-void EveAddFlow(Flow *f, SCJsonBuilder *js)
+void EveAddFlow(const Flow *f, SCJsonBuilder *js)
 {
     FlowBypassInfo *fc = FlowGetStorageById(f, GetFlowBypassInfoID());
     if (fc) {

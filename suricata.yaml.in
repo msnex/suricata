@@ -188,8 +188,6 @@ outputs:
             # metadata:
               # Include the decoded application layer (ie. http, dns)
               #app-layer: true
-              # Log the current state of the flow record.
-              #flow: true
               #rule:
                 # Log the metadata field from the rule in a structured
                 # format.

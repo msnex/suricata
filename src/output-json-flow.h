@@ -25,7 +25,7 @@
 #define SURICATA_OUTPUT_JSON_FLOW_H
 
 void JsonFlowLogRegister(void);
-void EveAddFlow(Flow *f, SCJsonBuilder *js);
+void EveAddFlow(const Flow *f, SCJsonBuilder *js);
 void EveAddAppProto(Flow *f, SCJsonBuilder *js);
 
 #endif /* SURICATA_OUTPUT_JSON_FLOW_H */

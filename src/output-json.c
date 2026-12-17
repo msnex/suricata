@@ -46,6 +46,7 @@
 
 #include "output.h"
 #include "output-json.h"
+#include "output-json-flow.h"
 
 #include "util-byte.h"
 #include "util-print.h"
@@ -927,6 +928,12 @@ SCJsonBuilder *CreateEveHeader(const Packet *p, enum SCOutputJsonLogDirection di
 
     if (eve_ctx != NULL) {
         EveAddCommonOptions(&eve_ctx->cfg, p, f, js, dir);
+    }
+
+    if (f != NULL) {
+        SCJbOpenObject(js, "flow");
+        EveAddFlow(f, js);
+        SCJbClose(js);
     }
 
     return js;
